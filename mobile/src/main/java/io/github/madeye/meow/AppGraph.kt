@@ -7,6 +7,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
 import io.github.madeye.meow.analytics.Analytics
 import io.github.madeye.meow.api.MeowApi
+import io.github.madeye.meow.preference.Ipv6Store
 import io.github.madeye.meow.preference.RouteModeStore
 import io.github.madeye.meow.repo.ConfigValidator
 import io.github.madeye.meow.repo.InstalledAppsRepository
@@ -52,6 +53,7 @@ object AppGraph {
     val analytics: Analytics by lazy { Analytics(appContext) }
     val appVersions: AppVersions by lazy { AppVersions(appContext) }
     val routeModes: RouteModeStore get() = RouteModeStore.default
+    val ipv6: Ipv6Store get() = Ipv6Store.default
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -74,7 +76,7 @@ object AppGraph {
                     TrafficViewModel(vpn, trafficHistory, speedSamples)
 
                 SettingsViewModel::class.java ->
-                    SettingsViewModel(appVersions, vpn)
+                    SettingsViewModel(appVersions, vpn, ipv6)
 
                 PerAppProxyViewModel::class.java ->
                     PerAppProxyViewModel(perApp, installedApps, analytics)

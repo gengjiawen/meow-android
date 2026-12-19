@@ -60,7 +60,7 @@ class MeowInstance(val profile: ClashProfile) {
     private var prevRx: Long = 0
     private var lastUpdate: Long = 0
 
-    fun start(configDir: File, vpnService: android.net.VpnService) {
+    fun start(configDir: File, vpnService: android.net.VpnService, ipv6: Boolean) {
         // Seed the engine home dir with bundled GeoX databases so meow-rs
         // never has to reach the network on first start — the upstream
         // pre-VPN fetch in meow-config goes via raw github.com which is
@@ -80,9 +80,10 @@ class MeowInstance(val profile: ClashProfile) {
         configFile.writeText(yaml)
         MeowCore.nativeSetHomeDir(configDir.absolutePath)
         // The Home route-mode pick overrides the profile's `mode:`; empty
-        // means the user never picked one.
+        // means the user never picked one. `ipv6` overrides the profile's
+        // `ipv6:` — the settings toggle is the source of truth, default off.
         val routeMode = RouteModeStore.default.load()?.wire.orEmpty()
-        val result = MeowCore.nativeStartEngine("127.0.0.1:9090", "", routeMode)
+        val result = MeowCore.nativeStartEngine("127.0.0.1:9090", "", routeMode, ipv6)
         if (result != 0) {
             throw RuntimeException("Failed to start engine: ${MeowCore.nativeGetLastError()}")
         }

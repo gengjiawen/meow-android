@@ -67,7 +67,11 @@ nameserver:
 /// pinned DNS block. Operates on a generic `serde_yaml::Value` so unmodelled
 /// top-level keys (`tun:`, `experimental:`, `profile:`, etc.) round-trip
 /// unchanged.
-pub fn strip_and_inject(yaml: &str) -> Result<String> {
+///
+/// `ipv6` overwrites the profile's `ipv6:` key. The settings toggle is the
+/// source of truth: subscriptions often enable IPv6, and the app keeps it
+/// off unless the user opts in.
+pub fn strip_and_inject(yaml: &str, ipv6: bool) -> Result<String> {
     let mut doc: serde_yaml::Value = serde_yaml::from_str(yaml).context("parsing config YAML")?;
     if let serde_yaml::Value::Mapping(m) = &mut doc {
         for key in [
@@ -94,6 +98,10 @@ pub fn strip_and_inject(yaml: &str) -> Result<String> {
                 serde_yaml::Value::Mapping(dns),
             );
         }
+        m.insert(
+            serde_yaml::Value::String("ipv6".into()),
+            serde_yaml::Value::Bool(ipv6),
+        );
     }
     serde_yaml::to_string(&doc).context("serializing stripped config YAML")
 }
@@ -116,10 +124,10 @@ impl Drop for TempFileGuard {
 /// rule-/proxy-provider `cache_dir`, so colocating with the original
 /// keeps rule-provider cache files in the home dir. Using
 /// `load_config_from_str` would silently disable that caching.
-pub async fn load_stripped_config(config_path: &str) -> Result<Config> {
+pub async fn load_stripped_config(config_path: &str, ipv6: bool) -> Result<Config> {
     let original = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config from {config_path}"))?;
-    let stripped = strip_and_inject(&original)?;
+    let stripped = strip_and_inject(&original, ipv6)?;
     let stripped_path = sibling_stripped_path(config_path);
     std::fs::write(&stripped_path, stripped)
         .with_context(|| format!("writing stripped config to {}", stripped_path.display()))?;
@@ -130,4 +138,46 @@ pub async fn load_stripped_config(config_path: &str) -> Result<Config> {
 
 fn sibling_stripped_path(config_path: &str) -> PathBuf {
     Path::new(config_path).with_extension("android-stripped.yaml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_and_inject;
+
+    fn parsed(yaml: &str) -> serde_yaml::Value {
+        serde_yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn ipv6_toggle_overwrites_the_profile_and_dns_stays_pinned() {
+        let yaml = "ipv6: true\nmode: rule\ndns:\n  enable: false\n";
+
+        let off = strip_and_inject(yaml, false).unwrap();
+        let off_doc = parsed(&off);
+        assert_eq!(off_doc.get("ipv6").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(off_doc.get("mode").and_then(|v| v.as_str()), Some("rule"));
+        assert_eq!(
+            off_doc
+                .get("dns")
+                .and_then(|d| d.get("enhanced-mode"))
+                .and_then(|v| v.as_str()),
+            Some("fake-ip")
+        );
+
+        let on = strip_and_inject(yaml, true).unwrap();
+        assert_eq!(
+            parsed(&on).get("ipv6").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_non_bool_ipv6_value_is_replaced() {
+        let yaml = "ipv6: yes-please\nmode: global\n";
+        let out = strip_and_inject(yaml, false).unwrap();
+        assert_eq!(
+            parsed(&out).get("ipv6").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+    }
 }
