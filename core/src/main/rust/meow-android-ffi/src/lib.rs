@@ -193,6 +193,7 @@ fn start_engine(
     external_controller: Option<String>,
     secret: Option<String>,
     mode: Option<TunnelMode>,
+    ipv6: bool,
 ) -> i32 {
     logging::bridge_log("start_engine: acquiring ENGINE lock");
     let mut engine = ENGINE.lock();
@@ -200,9 +201,12 @@ fn start_engine(
         set_error("proxy is already running".to_string());
         return -1;
     }
+    // Set before the config load so tun2socks, which starts after this
+    // returns, answers AAAA the same way the stripped config does.
+    tun2socks::set_ipv6_enabled(ipv6);
 
     let rt = get_runtime();
-    match rt.block_on(async { start_engine_async(external_controller, secret, mode).await }) {
+    match rt.block_on(async { start_engine_async(external_controller, secret, mode, ipv6).await }) {
         Ok(state) => {
             logging::bridge_log("start_engine: engine started successfully");
             *engine = Some(state);
@@ -220,6 +224,7 @@ async fn start_engine_async(
     external_controller: Option<String>,
     secret: Option<String>,
     mode: Option<TunnelMode>,
+    ipv6: bool,
 ) -> Result<EngineState, anyhow::Error> {
     logging::bridge_log("start_engine_async: initializing rustls");
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -254,12 +259,17 @@ async fn start_engine_async(
     // when no home dir is set or the file is unreadable.
     let mut config = match config_path.as_deref() {
         Some(path) if std::path::Path::new(path).exists() => {
-            logging::bridge_log(&format!("start_engine_async: loading config from {}", path));
-            engine::load_stripped_config(path).await?
+            logging::bridge_log(&format!(
+                "start_engine_async: loading config from {} (ipv6={ipv6})",
+                path
+            ));
+            engine::load_stripped_config(path, ipv6).await?
         }
         _ => {
-            logging::bridge_log("start_engine_async: using minimal config");
-            let stripped = engine::strip_and_inject(MINIMAL_CONFIG)?;
+            logging::bridge_log(&format!(
+                "start_engine_async: using minimal config (ipv6={ipv6})"
+            ));
+            let stripped = engine::strip_and_inject(MINIMAL_CONFIG, ipv6)?;
             meow_config::load_config_from_str(&stripped).await?
         }
     };
@@ -416,6 +426,7 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeStartEngin
     addr: JString,
     secret: JString,
     mode: JString,
+    ipv6: jboolean,
 ) -> jint {
     let addr_str: String = env.get_string(&addr).map(|s| s.into()).unwrap_or_default();
     let secret_str: String = env
@@ -423,10 +434,13 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeStartEngin
         .map(|s| s.into())
         .unwrap_or_default();
     let mode_str: String = env.get_string(&mode).map(|s| s.into()).unwrap_or_default();
+    // Any non-zero jboolean is true, matching the JNI spec.
+    let ipv6_enabled = ipv6 != JNI_FALSE;
     start_engine(
         Some(addr_str),
         Some(secret_str),
         parse_mode_override(&mode_str),
+        ipv6_enabled,
     )
 }
 
@@ -451,6 +465,7 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeStopEngine
     _class: JClass,
 ) {
     tun2socks::stop();
+    tun2socks::set_ipv6_enabled(false);
     protect::clear();
     *DNS_RESOLVER.write() = None;
     let mut engine = ENGINE.lock();
@@ -545,7 +560,10 @@ pub extern "system" fn Java_io_github_madeye_meow_core_MeowCore_nativeValidateCo
     // user dns, external-controller, …), so validating the raw YAML rejects
     // configs that would run fine — e.g. mihomo's `external-controller:
     // :9090` shorthand, stripped at start but fatal to a raw parse.
-    let stripped = match crate::engine::strip_and_inject(&yaml_str) {
+    // Validation checks the config the engine will load. IPv6 defaults off
+    // here; a running session overwrites `ipv6:` with the settings toggle,
+    // which cannot by itself make a config fail to parse.
+    let stripped = match crate::engine::strip_and_inject(&yaml_str, false) {
         Ok(s) => s,
         Err(e) => {
             set_error(format!("validate config: {}", e));

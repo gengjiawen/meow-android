@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import io.github.madeye.meow.Core
 import io.github.madeye.meow.net.DefaultNetworkListener
 import io.github.madeye.meow.preference.DataStore
+import io.github.madeye.meow.preference.Ipv6Store
 import org.json.JSONArray
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -65,21 +66,30 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     override suspend fun startProcesses() {
         val configDir = File(Core.deviceStorage.noBackupFilesDir, "meow")
         configDir.mkdirs()
-        data.meowInstance!!.start(configDir, this)
-        startVpn()
+        // Read once so the TUN and the engine's `ipv6:` cannot diverge if the
+        // user flips the switch while start is in flight.
+        val ipv6 = Ipv6Store.default.load()
+        data.meowInstance!!.start(configDir, this, ipv6)
+        startVpn(ipv6)
     }
 
     override val isVpnService get() = true
 
-    private fun startVpn() {
+    private fun startVpn(ipv6: Boolean) {
         val builder = Builder()
             .setSession("Meow VPN")
             .setMtu(VPN_MTU)
             .addAddress(PRIVATE_VLAN4_CLIENT, 30)
             .addDnsServer(PRIVATE_VLAN4_ROUTER)
-            .addAddress(PRIVATE_VLAN6_CLIENT, 126)
             .addRoute("0.0.0.0", 0)
-            .addRoute("::", 0)
+        // Opt-in. While off, the interface has no IPv6 address and no `::/0`,
+        // so the system does not deliver IPv6 to the tunnel.
+        if (ipv6) {
+            builder
+                .addAddress(PRIVATE_VLAN6_CLIENT, 126)
+                .addRoute("::", 0)
+        }
+        Timber.d("VpnService: ipv6=$ipv6")
 
         // Per-app VPN routing
         val perAppPackages: Set<String> = try {

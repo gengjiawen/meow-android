@@ -98,6 +98,8 @@
     <string name="settings_network">网络</string>
     <string name="settings_dns_server">DNS 服务器</string>
     <string name="settings_dns_builtin">通过隧道走纯 TCP</string>
+    <string name="settings_ipv6">IPv6</string>
+    <string name="settings_ipv6_summary">通过 VPN 转发 IPv6。重新连接后生效。</string>
     <string name="settings_about">关于</string>
     <string name="settings_source_code">源代码</string>
     <string name="settings_source_url">github.com/madeye/meow</string>

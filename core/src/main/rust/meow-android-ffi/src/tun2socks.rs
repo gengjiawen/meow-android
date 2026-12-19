@@ -4,8 +4,10 @@
 //! `meow_tunnel::tcp::handle_tcp` — same pattern as meow-ios.
 //!
 //! DNS is handled in-process: UDP/53 packets are intercepted pre-stack,
-//! A/AAAA queries go to `DnsServer::handle_query` for fake-IP synthesis,
-//! and all other qtypes are forwarded verbatim to the pinned upstream pool.
+//! A queries, and AAAA queries while IPv6 is enabled, go to
+//! `DnsServer::handle_query` for fake-IP synthesis. With IPv6 disabled, AAAA
+//! is answered NODATA so apps stay on IPv4. Every other qtype is forwarded
+//! verbatim to the pinned upstream pool.
 //! No loopback DNS server socket exists.
 
 use crate::engine;
@@ -35,6 +37,17 @@ type AnyIpPktFrame = Vec<u8>;
 type FlowTasks = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
 static TUN2SOCKS_ACTIVE: AtomicBool = AtomicBool::new(false);
+// Settings toggle, written by engine start and read by the DNS intercept.
+// Default off, matching `engine::strip_and_inject`.
+static IPV6_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_ipv6_enabled(enabled: bool) {
+    IPV6_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+fn ipv6_enabled() -> bool {
+    IPV6_ENABLED.load(Ordering::SeqCst)
+}
 static TUN2SOCKS_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 // Handle of the running session's top-level task, so `stop()` can wait for
 // it to finish touching the TUN fd before Kotlin closes it.
@@ -274,7 +287,15 @@ async fn run_tun2socks(fd: RawFd) -> io::Result<()> {
                             };
                             let qtype = parse_dns_qtype(parsed.payload);
 
-                            let response_payload = if matches!(qtype, Some(1) | Some(28)) {
+                            let response_payload = if qtype == Some(28) && !ipv6_enabled() {
+                                // NODATA, not a drop: apps then use the A
+                                // answer instead of dialing a v6 address that
+                                // the tunnel is not carrying.
+                                match dns_nodata(parsed.payload) {
+                                    Some(bytes) => bytes,
+                                    None => return,
+                                }
+                            } else if matches!(qtype, Some(1) | Some(28)) {
                                 let Some(resolver) = crate::DNS_RESOLVER.read().clone() else {
                                     trace!("tun2socks: DNS dropped — resolver not ready");
                                     return;
@@ -561,6 +582,45 @@ async fn forward_dns_to_upstream(
 // DNS helpers
 // ---------------------------------------------------------------------------
 
+/// NOERROR with an empty answer section. Keeps the question, sets QR and RA.
+fn dns_nodata(query: &[u8]) -> Option<Vec<u8>> {
+    if query.len() < 12 {
+        return None;
+    }
+    let qdcount = u16::from_be_bytes([query[4], query[5]]);
+    if qdcount == 0 {
+        return None;
+    }
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        loop {
+            let len = *query.get(pos)? as usize;
+            if len == 0 {
+                pos = pos.checked_add(1)?;
+                break;
+            }
+            if len & 0xC0 == 0xC0 {
+                pos = pos.checked_add(2)?;
+                break;
+            }
+            pos = pos.checked_add(1 + len)?;
+        }
+        // qtype + qclass
+        pos = pos.checked_add(4)?;
+    }
+    let mut out = query[..pos].to_vec();
+    let mut flags = u16::from_be_bytes([out[2], out[3]]);
+    flags |= 0x8000; // QR
+    flags |= 0x0080; // RA
+    flags &= !0x0200; // TC
+    flags &= !0x000F; // RCODE = NOERROR
+    out[2..4].copy_from_slice(&flags.to_be_bytes());
+    out[6..8].copy_from_slice(&0u16.to_be_bytes());
+    out[8..10].copy_from_slice(&0u16.to_be_bytes());
+    out[10..12].copy_from_slice(&0u16.to_be_bytes());
+    Some(out)
+}
+
 fn parse_dns_qtype(payload: &[u8]) -> Option<u16> {
     if payload.len() < 12 {
         return None;
@@ -673,4 +733,47 @@ fn ipv4_header_checksum(h: &[u8]) -> u16 {
         s = (s & 0xFFFF) + (s >> 16);
     }
     !s as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dns_nodata, parse_dns_qtype};
+
+    /// `example.com` AAAA IN, plus one trailing byte that a NODATA answer drops.
+    fn aaaa_query() -> Vec<u8> {
+        let mut q = vec![
+            0x00, 0x01, // id
+            0x01, 0x00, // RD
+            0x00, 0x01, // qdcount
+            0x00, 0x01, // ancount, nonzero so the test proves we clear it
+            0x00, 0x02, // nscount
+            0x00, 0x03, // arcount
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0x00,
+            0x1c, // AAAA
+            0x00, 0x01, // IN
+        ];
+        q.push(0xff);
+        q
+    }
+
+    #[test]
+    fn aaaa_nodata_keeps_the_question_and_clears_counts() {
+        let query = aaaa_query();
+        assert_eq!(parse_dns_qtype(&query), Some(28));
+
+        let answer = dns_nodata(&query).unwrap();
+        assert_eq!(answer.len(), query.len() - 1);
+        assert_eq!(u16::from_be_bytes([answer[2], answer[3]]), 0x8180);
+        assert_eq!(u16::from_be_bytes([answer[4], answer[5]]), 1); // qdcount
+        assert_eq!(u16::from_be_bytes([answer[6], answer[7]]), 0);
+        assert_eq!(u16::from_be_bytes([answer[8], answer[9]]), 0);
+        assert_eq!(u16::from_be_bytes([answer[10], answer[11]]), 0);
+        assert_eq!(&answer[12..], &query[12..query.len() - 1]);
+    }
+
+    #[test]
+    fn nodata_rejects_a_header_without_a_question() {
+        assert!(dns_nodata(&[0; 11]).is_none());
+        assert!(dns_nodata(&[0; 12]).is_none());
+    }
 }

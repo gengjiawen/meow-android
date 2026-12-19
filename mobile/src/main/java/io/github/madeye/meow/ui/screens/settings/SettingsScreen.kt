@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,17 +22,22 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.madeye.meow.R
@@ -48,6 +54,7 @@ fun SettingsScreen(
     onConnections: () -> Unit,
     onRules: () -> Unit,
     onLogs: () -> Unit,
+    onIpv6Change: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val unavailable = stringResource(R.string.settings_version_unavailable)
@@ -120,6 +127,15 @@ fun SettingsScreen(
                 subtitle = stringResource(R.string.perapp_desc),
             )
             HorizontalDivider(color = MaterialTheme.meow.border)
+            SwitchRow(
+                icon = Icons.Filled.Language,
+                title = stringResource(R.string.settings_ipv6),
+                subtitle = stringResource(R.string.settings_ipv6_summary),
+                checked = state.ipv6Enabled,
+                onCheckedChange = onIpv6Change,
+                modifier = Modifier.testTag("settings_ipv6"),
+            )
+            HorizontalDivider(color = MaterialTheme.meow.border)
             InfoRow(
                 icon = Icons.Filled.Dns,
                 title = stringResource(R.string.settings_dns_server),
@@ -136,6 +152,51 @@ fun SettingsScreen(
                 value = stringResource(R.string.settings_source_url),
             )
         }
+    }
+}
+
+/** Same rhythm as [NavRow], with a switch instead of a chevron. The whole row toggles. */
+@Composable
+private fun SwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.meow
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .background(colors.accent.copy(alpha = 0.10f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedText,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

@@ -432,6 +432,7 @@ private fun SettingsRoute(
             onConnections = onConnections,
             onRules = onRules,
             onLogs = onLogs,
+            onIpv6Change = viewModel::onIpv6Change,
         )
     }
 }
